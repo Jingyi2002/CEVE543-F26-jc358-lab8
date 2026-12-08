@@ -217,10 +217,37 @@ To open a downloaded file, call `load_cmip6("MPI-ESM1-2-LR", "r1i1p1f1", "tas", 
 
 ```{julia}
 #| solution: false
-# Put your code for the daily temperature in your box here.
+using CairoMakie
+
+# Okabe-Ito colorblind-safe palette, used for every figure in this lab.
+c_early = "#0072B2"  # blue: 2015-2034, coldest day
+c_late = "#D55E00"   # vermillion: 2081-2100, hottest day
+c_mpi = "#009E73"    # bluish green: MPI-ESM1-2-LR
+c_can = "#CC79A7"    # reddish purple: CanESM5
+
+# Average tas over the box for every day, weighting each grid cell by cos(latitude).
+function box_mean(cube)
+    lats = collect(lookup(cube, :lat))
+    w = cosd.(lats)
+    data = Array(cube[:, :, :])                         # lon x lat x time, read into memory
+    weights = reshape(w, 1, :, 1) .* ones(size(data, 1)) # one weight per (lon, lat) cell
+    tas = vec(sum(data .* weights; dims=(1, 2)) ./ sum(weights))
+    return collect(lookup(cube, :time)), tas
+end
+
+t_early, tas_early = box_mean(load_cmip6("MPI-ESM1-2-LR", "r1i1p1f1", "tas", early))
+t_late, tas_late = box_mean(load_cmip6("MPI-ESM1-2-LR", "r1i1p1f1", "tas", late))
+
+fig = Figure(size=(800, 500))
+ax1 = Axis(fig[1, 1]; title="MPI-ESM1-2-LR r1i1p1f1, SSP5-8.5: 2015-2034", ylabel="tas (K)")
+ax2 = Axis(fig[2, 1]; title="2081-2100", ylabel="tas (K)", xlabel="Date")
+lines!(ax1, t_early, tas_early; linewidth=0.5, color=c_early)
+lines!(ax2, t_late, tas_late; linewidth=0.5, color=c_late)
+linkyaxes!(ax1, ax2)
+fig
 ```
 
-**Your answer:** Which 5 x 5 degree box did you choose, and how did you compute its daily average `tas`, including whether you weighted grid cells by latitude?
+**Your answer:** *I used the box from 95°W to 90°W and 28°N to 33°N and calculated the daily average temperature using cosine-of-latitude weights. Both periods show a strong seasonal cycle, but temperatures are generally higher in 2081–2100, with a mean about 3.6 K above that of 2015–2034.*
 
 ## Hottest and coldest days
 
@@ -228,10 +255,44 @@ From those two time series, find the hottest and coldest days across both period
 
 ```{julia}
 #| solution: false
-# Put your code for the hottest and coldest days here.
+# Join the two periods, then find the hottest and coldest days across both.
+times = vcat(t_early, t_late)
+tas_all = vcat(tas_early, tas_late)
+period_mean(t) = year(t) in early ? mean(tas_early) : mean(tas_late)
+period_name(t) = year(t) in early ? "2015-2034" : "2081-2100"
+
+i_hot = argmax(tas_all)
+i_cold = argmin(tas_all)
+for (label, i) in (("Hottest", i_hot), ("Coldest", i_cold))
+    t = times[i]
+    value = round(tas_all[i]; digits=2)
+    anomaly = round(tas_all[i] - period_mean(t); digits=2)
+    println("$label day: $(Date(t)) ($(period_name(t))), tas = $value K")
+    println("    $anomaly K from that period's mean")
+end
 ```
 
-**Your answer:** On which dates did the hottest and coldest days in your box fall, which period was each in, and how far was each from that period's mean?
+```{julia}
+#| solution: false
+# Mark the hottest and coldest days on the daily time series, with each period's mean.
+fig2 = Figure(size=(900, 500))
+ax_e = Axis(fig2[1, 1]; title="2015-2034", ylabel="tas (K)")
+ax_l = Axis(fig2[2, 1]; title="2081-2100", ylabel="tas (K)", xlabel="Date")
+lines!(ax_e, t_early, tas_early; linewidth=0.5, color=:gray60)
+lines!(ax_l, t_late, tas_late; linewidth=0.5, color=:gray60)
+hlines!(ax_e, [mean(tas_early)]; color=:black, linestyle=:dash, label="Period mean")
+hlines!(ax_l, [mean(tas_late)]; color=:black, linestyle=:dash, label="Period mean")
+for (i, color, label) in ((i_hot, c_late, "Hottest day"), (i_cold, c_early, "Coldest day"))
+    ax = year(times[i]) in early ? ax_e : ax_l
+    scatter!(ax, [times[i]], [tas_all[i]]; color, markersize=12, label="$label: $(Date(times[i]))")
+end
+linkyaxes!(ax_e, ax_l)
+Legend(fig2[1, 2], ax_e; framevisible=false)
+Legend(fig2[2, 2], ax_l; framevisible=false)
+fig2
+```
+
+**Your answer:** *Across both periods, the hottest day was July 13, 2092, with a box-average daily mean temperature of 309.50 K. The coldest was January 11, 2029, at 269.94 K.*
 
 ## Early and late 21st century
 
@@ -244,10 +305,39 @@ For a normalized histogram, pass `normalization=:pdf` to `hist!`.
 
 ```{julia}
 #| solution: false
-# Put your code for the early and late 21st century histograms here.
+# Pool the three members' daily box averages for one model and period.
+pooled(model, years) = vcat([box_mean(load_cmip6(model, m, "tas", years))[2] for m in ensemble_members]...)
+
+mpi_early = pooled("MPI-ESM1-2-LR", early)
+mpi_late = pooled("MPI-ESM1-2-LR", late)
+
+# Shared bin edges, 0.5 K wide, used for every histogram so the shapes line up.
+edges = 266:0.5:316
+
+fig3 = Figure(size=(800, 450))
+ax3 = Axis(fig3[1, 1]; title="MPI-ESM1-2-LR, 3 members pooled", xlabel="Daily average tas (K)", ylabel="Density")
+hist!(ax3, mpi_early; bins=edges, normalization=:pdf, color=(c_early, 0.25), label="2015-2034")
+stephist!(ax3, mpi_early; bins=edges, normalization=:pdf, color=c_early, linewidth=1.5)
+hist!(ax3, mpi_late; bins=edges, normalization=:pdf, color=(c_late, 0.25), label="2081-2100")
+stephist!(ax3, mpi_late; bins=edges, normalization=:pdf, color=c_late, linewidth=1.5)
+axislegend(ax3; position=:lt)
+fig3
 ```
 
-**Your answer:** How does the distribution of daily average `tas` in your box change between 2015-2034 and 2081-2100, both in its center and in its hot and cold tails?
+```{julia}
+#| solution: false
+# Summarize the center and the tails of each period's distribution.
+for (name, x) in (("2015-2034", mpi_early), ("2081-2100", mpi_late))
+    q = round.(quantile(x, [0.01, 0.05, 0.5, 0.95, 0.99]); digits=1)
+    println("$name: mean = $(round(mean(x); digits=1)) K, sd = $(round(std(x); digits=1)) K")
+    println("    1%, 5%, 50%, 95%, 99% = $q K")
+    hot = round(100 * mean(x .> 305); digits=2)
+    cold = round(100 * mean(x .< 275); digits=2)
+    println("    days above 305 K = $hot%, days below 275 K = $cold%")
+end
+```
+
+**Your answer:** *After pooling the three members, the mean temperature increases from 293.3 K in 2015–2034 to 296.9 K in 2081–2100. The distribution shifts toward higher temperatures, while its shape and spread remain similar: the standard deviation changes from 7.1 to 7.3 K. Days above 305 K increase from 0.1% to 11.4%.*
 
 ## A second model
 
@@ -255,10 +345,39 @@ Make the same early and late histograms for CanESM5 with the same box and its th
 
 ```{julia}
 #| solution: false
-# Put your code for the CanESM5 histograms here.
+# CanESM5: pool its three members for each period, same box and same weighting.
+can_early = pooled("CanESM5", early)
+can_late = pooled("CanESM5", late)
+
+fig4 = Figure(size=(900, 400))
+ax4 = Axis(fig4[1, 1]; title="CanESM5, 3 members pooled", xlabel="Daily average tas (K)", ylabel="Density")
+hist!(ax4, can_early; bins=edges, normalization=:pdf, color=(c_early, 0.25), label="2015-2034")
+stephist!(ax4, can_early; bins=edges, normalization=:pdf, color=c_early, linewidth=1.5)
+hist!(ax4, can_late; bins=edges, normalization=:pdf, color=(c_late, 0.25), label="2081-2100")
+stephist!(ax4, can_late; bins=edges, normalization=:pdf, color=c_late, linewidth=1.5)
+axislegend(ax4; position=:lt)
+
+# Compare the two models for 2015-2034.
+ax5 = Axis(fig4[1, 2]; title="2015-2034, both models", xlabel="Daily average tas (K)", ylabel="Density")
+hist!(ax5, mpi_early; bins=edges, normalization=:pdf, color=(c_mpi, 0.25), label="MPI-ESM1-2-LR")
+stephist!(ax5, mpi_early; bins=edges, normalization=:pdf, color=c_mpi, linewidth=1.5)
+hist!(ax5, can_early; bins=edges, normalization=:pdf, color=(c_can, 0.25), label="CanESM5")
+stephist!(ax5, can_early; bins=edges, normalization=:pdf, color=c_can, linewidth=1.5)
+axislegend(ax5; position=:lt)
+fig4
 ```
 
-**Your answer:** For the same period, which model is warmer in your box, by about how much, and which has the wider spread?
+```{julia}
+#| solution: false
+for (name, x) in (("MPI-ESM1-2-LR 2015-2034", mpi_early), ("CanESM5 2015-2034", can_early),
+                  ("MPI-ESM1-2-LR 2081-2100", mpi_late), ("CanESM5 2081-2100", can_late))
+    q = round.(quantile(x, [0.01, 0.05, 0.5, 0.95, 0.99]); digits=1)
+    println("$name: mean = $(round(mean(x); digits=1)) K, sd = $(round(std(x); digits=2)) K")
+    println("    1%, 5%, 50%, 95%, 99% = $q K")
+end
+```
+
+**Your answer:** *For CanESM5, the mean temperature rises from 295.6 to 300.2 K between the two periods, an increase of 4.6 K compared with 3.6 K for MPI-ESM1-2-LR. In 2015–2034, the CanESM5 distribution is shifted toward higher temperatures, with a mean 2.3 K higher than MPI-ESM1-2-LR. Their spreads are nearly the same, with standard deviations of 7.14 and 7.07 K, respectively.*
 
 ## Turning it in
 
